@@ -1,4 +1,5 @@
 import { ServerAuth } from "../auth"
+import * as AuthRateLimit from "./auth-rate-limit"
 import { UnauthorizedError } from "@opencode/protocol/errors"
 import { Authorization } from "@opencode/protocol/middleware/authorization"
 export { Authorization } from "@opencode/protocol/middleware/authorization"
@@ -108,6 +109,7 @@ export const authorizationLayer = Layer.effect(
           yield* HttpEffect.appendPreResponseHandler((_request, response) =>
             Effect.succeed(HttpServerResponse.setHeader(response, "www-authenticate", WWW_AUTHENTICATE)),
           )
+        yield* AuthRateLimit.failure(AuthRateLimit.clientKey(request))
         return yield* new UnauthorizedError({ message: UNAUTHORIZED_MESSAGE })
       }),
     )

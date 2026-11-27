@@ -61,6 +61,7 @@ import { handlers } from "./handlers"
 import { authorizationLayer } from "./middleware/authorization"
 import { schemaErrorLayer } from "./middleware/schema-error"
 import { defectResponseLayer } from "./middleware/defect-response"
+import { authRateLimitLayer } from "./middleware/auth-rate-limit"
 import { ServerPairing } from "./pairing"
 import { layer } from "./location"
 import { formLocationLayer } from "./middleware/form-location"
@@ -251,6 +252,7 @@ function makeRoutes(
         Layer.provide(auth),
         HttpRouter.provideRequest(requestServices),
         Layer.merge(defectResponseLayer),
+        Layer.merge(authRateLimitLayer),
         Layer.provideMerge(services),
         Layer.provideMerge(HttpRouter.layer),
         Layer.tap((context) =>

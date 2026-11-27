@@ -6,6 +6,7 @@ import { PersistentPty } from "@opencode/core/persistent-pty"
 import { UnauthorizedError } from "@opencode/protocol/errors"
 import { Api } from "../api"
 import { ServerAuth } from "../auth"
+import * as AuthRateLimit from "../middleware/auth-rate-limit"
 import { ServerInfo } from "../server-info"
 import { ServerPairing } from "../pairing"
 
@@ -37,6 +38,8 @@ export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handler
           const browser = request.headers.accept?.includes("text/html") === true
           const token = (yield* pairing.consume(ctx.params.code)) ? ServerAuth.issueSession(auth) : undefined
           if (token === undefined) {
+            // A bad pairing code is also a sign-in attempt.
+            yield* AuthRateLimit.failure(AuthRateLimit.clientKey(request))
             if (!browser) return yield* new UnauthorizedError({ message: "Pairing link expired or already used" })
             return HttpServerResponse.text(
               "This pairing link expired or was already used. Run `opencode pair` to get a new one.",
