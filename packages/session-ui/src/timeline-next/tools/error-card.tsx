@@ -1,9 +1,13 @@
 import { Badge } from "@opencode/ui/badge"
 import { Card, CardDescription } from "@opencode/ui/card"
 import { Collapsible } from "@opencode/ui/collapsible"
+import { Icon } from "@opencode/ui/icon"
+import { IconButton } from "@opencode/ui/icon-button"
+import { Tooltip } from "@opencode/ui/tooltip"
 import { useI18n } from "@opencode/ui/context/i18n"
 import { type ComponentProps, createMemo, onMount, Show, splitProps } from "solid-js"
 import { createStore } from "solid-js/store"
+import { createCopyFeedback } from "../../components/copy"
 import { createDisclosure } from "../../components/disclosure"
 
 export interface ErrorCardProps extends Omit<ComponentProps<typeof Card>, "children" | "variant"> {
@@ -41,6 +45,7 @@ const titles = new Map([
 export function ErrorCard(props: ErrorCardProps) {
   const i18n = useI18n()
   const [state, setState] = createStore({ clipped: false })
+  const copy = createCopyFeedback()
 
   const disclosure = createDisclosure({
     open: () => props.open,
@@ -49,6 +54,7 @@ export function ErrorCard(props: ErrorCardProps) {
   })
 
   const open = disclosure.open
+  const copied = copy.copied
   let subtitle: HTMLSpanElement | undefined
 
   // Measured in the collapsed layout: a clipped subtitle moves from the one-line header into the open body.
@@ -84,6 +90,28 @@ export function ErrorCard(props: ErrorCardProps) {
 
     return key ? i18n.t(key) : split.tool
   })
+
+  const copyButton = () => (
+    <Tooltip
+      appearance="compact"
+      value={copied() ? i18n.t("ui.message.copied") : i18n.t("ui.toolErrorCard.copyError")}
+      placement="top"
+      gutter={4}
+      forceOpen={copied() || undefined}
+    >
+      <IconButton
+        icon={<Icon name={copied() ? "check" : "copy"} />}
+        size="normal"
+        variant="ghost"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={(e) => {
+          e.stopPropagation()
+          copy.copy(split.error)
+        }}
+        aria-label={copied() ? i18n.t("ui.message.copied") : i18n.t("ui.toolErrorCard.copyError")}
+      />
+    </Tooltip>
+  )
 
   return (
     <Card
@@ -135,6 +163,9 @@ export function ErrorCard(props: ErrorCardProps) {
         </Collapsible.Trigger>
         <Collapsible.Content>
           <div data-slot="tool-error-card-content">
+            <Show when={open()}>
+              <div data-slot="tool-error-card-copy">{copyButton()}</div>
+            </Show>
             <Show when={state.clipped && split.subtitle}>
               {(text) => <p data-slot="tool-error-card-subtitle">{text()}</p>}
             </Show>
