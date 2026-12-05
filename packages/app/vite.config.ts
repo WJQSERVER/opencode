@@ -1,8 +1,27 @@
 import { sentryVitePlugin } from "@sentry/vite-plugin"
+import { readdirSync } from "node:fs"
+import { resolve } from "node:path"
 import { defineConfig, type Plugin, type UserConfig } from "vite"
 import desktopPlugin, { channel } from "./vite.js"
 import { icons } from "./vite.icons.ts"
 import { serviceWorker } from "./vite.pwa.ts"
+
+// TEMP diagnostic: count the build output when the PWA's closeBundle runs, to see whether the
+// files the service worker must glob are actually on disk at that point. Remove with the
+// [pwa] logging in vite.pwa.ts once the release build failure is understood.
+const pwaDebug: Plugin = {
+  name: "opencode-app:pwa-debug",
+  apply: "build",
+  closeBundle() {
+    const dir = resolve(process.cwd(), "dist")
+    try {
+      const entries = readdirSync(dir)
+      console.log(`[pwa-debug] closeBundle dist=${dir} entries=${entries.length} first=${entries.slice(0, 5).join(",")}`)
+    } catch (error) {
+      console.log(`[pwa-debug] closeBundle dist=${dir} missing: ${error}`)
+    }
+  },
+}
 
 const sentry =
   process.env.SENTRY_AUTH_TOKEN && process.env.SENTRY_ORG && process.env.SENTRY_PROJECT
@@ -49,6 +68,8 @@ export default defineConfig({
     basePath,
     desktopPlugin,
     icons(channel),
+    pwaDebug,
+    serviceWorker(),
     sentry,
   ] as any,
   server: {
