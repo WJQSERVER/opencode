@@ -25,6 +25,8 @@ export function serviceWorker() {
       // this file into a temporary location, where `./dist` would resolve somewhere that does not exist.
       configureOptions(config, options) {
         const directory = resolve(config.root ?? process.cwd(), config.build?.outDir ?? "dist")
+        // TEMP diagnostic: remove once the release build's empty-globDirectory failure is understood.
+        console.log(`[pwa] resolved globDirectory=${directory} root=${config.root} outDir=${config.build?.outDir}`)
         const prefix = config.base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
         options.workbox = {
