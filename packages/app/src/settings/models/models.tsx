@@ -27,7 +27,7 @@ import { popularProviders } from "@/providers/catalog/providers"
 import { Persist, persisted } from "@/runtime/persistence/storage"
 import { SettingsList } from "@/settings/list"
 import { SettingsRow } from "@/settings/row"
-import { CONSOLE_GROUP_KEY, consoleModelGroup, ProviderModelSections, ProviderVisibilityMenu } from "@/providers/models/provider-group"
+import { ProviderModelSections, ProviderVisibilityMenu } from "@/providers/models/provider-group"
 import { SettingsServerDataScope } from "@/settings/server-scope"
 import { DialogSelectModel } from "@/providers/models/select-dialog"
 import { LocationProvider } from "@/workspaces/location"
@@ -339,7 +339,7 @@ export const SettingsModels: Component<{
               expanded={expanded}
               disabled={searching()}
               action={(group) => (
-                <ProviderVisibilityMenu onSelect={(visible) => setProviderVisibility(group.category, visible)} />
+                <ProviderVisibilityMenu onSelect={(visible) => setProviderVisibility(group.category, visible, false)} />
               )}
               onExpandedChange={(key, value) => setStore("collapsed", key, !value)}
               onSetVisibility={setProviderVisibility}

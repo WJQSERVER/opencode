@@ -49,7 +49,6 @@ export default defineConfig({
     basePath,
     desktopPlugin,
     icons(channel),
-    serviceWorker(),
     sentry,
   ] as any,
   server: {

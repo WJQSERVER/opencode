@@ -7,6 +7,7 @@ import { SettingsList } from "@/settings/list"
 import { useSettings } from "@/settings/model"
 import { SettingsRow } from "@/settings/row"
 import { createServerInfiniteRetryController, createServerLimitResetRetryController } from "@/settings/general/controllers"
+import { resolveSidebarOrganize } from "@/settings/model"
 import { Schema } from "effect"
 import { Persistence } from "@/runtime/persistence/schema"
 import { Persist, persisted } from "@/runtime/persistence/storage"
@@ -86,7 +87,7 @@ export const SettingsExperimental: Component<{ server?: ServerConnection.Any }> 
 
     const layout = {
       tabLayout: settings.appearance.tabLayout(),
-      sidebarOrganize: settings.general.sidebarOrganize(),
+      sidebarOrganize: resolveSidebarOrganize(settings.general.sidebarOrganize(), ["list", "customize", "recent", "consolidated"]) as Exclude<typeof settings.general.sidebarOrganize extends () => infer T ? T : never, "projects">,
       tabGroups: settings.general.tabGroups(),
       prototypeNavigation: settings.appearance.navigation(),
       prototypeGrouping: settings.appearance.tabGrouping(),

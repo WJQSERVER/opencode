@@ -156,7 +156,7 @@ export function ProviderModelSections<T extends ModelItem>(props: {
   )
 }
 
-function ProviderVisibilityMenu(props: { onSelect: (visible: boolean) => void }) {
+export function ProviderVisibilityMenu(props: { onSelect: (visible: boolean) => void }) {
   const language = useLanguage()
 
   return (
@@ -176,8 +176,6 @@ function ProviderVisibilityMenu(props: { onSelect: (visible: boolean) => void })
         </Menu.Content>
       </Menu.Portal>
     </Menu>
-  )
-}
   )
 }
 

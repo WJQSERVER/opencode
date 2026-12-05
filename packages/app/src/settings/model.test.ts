@@ -8,7 +8,6 @@ import {
   settingsPersistence,
   defaultSettings,
   recentSessionsAvailable,
-  resolveSidebarOrganize,
   newNavigationAvailable,
   resolveNavigation,
   monoDefault,

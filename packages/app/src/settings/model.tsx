@@ -397,8 +397,6 @@ export function recentSessionsAvailable(platform: "web" | "desktop", channel: Im
   return platform === "desktop" && (channel === "local" || channel === "dev")
 }
 
-<<<<<<< HEAD
-=======
 /**
  * Local and dev builds, and any dev server (`bun dev`, which sets no channel), offer the New navigation experiment, on
  * desktop and web alike: unlike the Recent and Consolidated prototypes it needs nothing desktop-only.
@@ -438,7 +436,6 @@ export function resolveSidebarOrganize(
   return value && options.includes(value) ? value : "list"
 }
 
->>>>>>> 612bedeb75
 export const { use: useSettings, provider: SettingsProvider } = createSimpleContext({
   name: "Settings",
   gate: false,
@@ -513,12 +510,6 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
     // A project's explicit choice, or undefined when it uses the default.
     const autoApproveOverride = (project: ScopedKey | undefined) =>
       project ? store.permissions?.autoApproveProjects?.[project] : undefined
-
-    const sidebarOrganize = createMemo(() => {
-      const value = store.general?.sidebarOrganize
-
-      return sidebarOrganizeOptions.includes(value) ? value : defaultSettings.general.sidebarOrganize
-    })
 
     return {
       ready,
