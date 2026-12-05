@@ -5,21 +5,24 @@ import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { useI18n } from "@opencode/ui/context/i18n"
-import { type ComponentProps, createMemo, onMount, Show, splitProps } from "solid-js"
+import { type ComponentProps, createMemo, type JSX, onMount, Show, splitProps } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createCopyFeedback } from "../../components/copy"
 import { createDisclosure } from "../../components/disclosure"
+import { RepeatBadge } from "./codemode-tools"
 
 export interface ErrorCardProps extends Omit<ComponentProps<typeof Card>, "children" | "variant"> {
   tool: string
   error: string
   title?: string
+  count?: number
   defaultOpen?: boolean
   open?: boolean
   onOpenChange?: (open: boolean) => void
   subtitle?: string
   href?: string
   onSubtitleClick?: (event: MouseEvent) => void
+  action?: JSX.Element
 }
 
 // Tools named by what they did rather than the provider or the raw tool name.
@@ -71,12 +74,14 @@ export function ErrorCard(props: ErrorCardProps) {
     "tool",
     "error",
     "title",
+    "count",
     "defaultOpen",
     "open",
     "onOpenChange",
     "subtitle",
     "href",
     "onSubtitleClick",
+    "action",
   ])
 
   const setOpen = (value: boolean) => {
@@ -121,7 +126,13 @@ export function ErrorCard(props: ErrorCardProps) {
       data-open={open() ? "true" : "false"}
       variant="error"
     >
-      <Collapsible class="tool-collapsible" data-open={open() ? "true" : "false"} open={open()} onOpenChange={setOpen}>
+      <Collapsible
+        class="tool-collapsible"
+        data-open={open() ? "true" : "false"}
+        data-has-action={split.action ? "true" : undefined}
+        open={open()}
+        onOpenChange={setOpen}
+      >
         <Collapsible.Trigger>
           <div data-component="tool-trigger">
             <div data-slot="basic-tool-tool-trigger-content">
@@ -151,6 +162,7 @@ export function ErrorCard(props: ErrorCardProps) {
                         </a>
                       </Show>
                     </Show>
+                    <RepeatBadge count={split.count} />
                     <Badge data-slot="tool-error-card-failed" variant="danger">
                       {i18n.t("ui.toolErrorCard.failed")}
                     </Badge>
@@ -161,6 +173,7 @@ export function ErrorCard(props: ErrorCardProps) {
             <Collapsible.Arrow />
           </div>
         </Collapsible.Trigger>
+        <Show when={split.action}>{(action) => <span data-slot="basic-tool-action">{action()}</span>}</Show>
         <Collapsible.Content>
           <div data-slot="tool-error-card-content">
             <Show when={open()}>

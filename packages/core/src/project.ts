@@ -1,17 +1,16 @@
 export * as Project from "./project.js"
 
 import { Cache, Context, Duration, Effect, Layer, Schedule, Schema, Scope } from "effect"
-import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { ChildProcess } from "effect/process"
 import { and, asc, desc, eq, gte, isNotNull, isNull, lt, lte, ne, sql } from "drizzle-orm"
 import path, { type PlatformPath } from "path"
 import { AbsolutePath } from "./schema.js"
 import { Bus } from "./bus.js"
 import { Database } from "./database/database.js"
-import { EnvironmentUnavailable } from "./environment/unavailable.js"
+import { EnvironmentHost } from "./environment/host.js"
 import { Worktree } from "@opencode/schema/worktree"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Git } from "./git.js"
-import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { AppProcess } from "@opencode/util/process"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Hash } from "@opencode/util/hash"
@@ -141,9 +140,10 @@ const layer = Layer.effect(
     const bus = yield* Bus.Service
     const db = (yield* Database.Service).db
     const scope = yield* Scope.Scope
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-    const hostLocal = spawner !== EnvironmentUnavailable.spawner
+    const host = yield* EnvironmentHost.Service
+    const hostLocal = host.available
 
+    const directoryID = (directory: AbsolutePath) => ID.make(Hash.fast(`directory:${directory}`))
     const announcing = new Set<string>()
     const persist = Effect.fnUntraced(function* (project: Resolved, local = true) {
       const previous = local
@@ -213,6 +213,7 @@ const layer = Layer.effect(
             .pipe(Effect.orDie)
           if (stored) return
           const directory = AbsolutePath.make(yield* fs.resolve(item.directory))
+          const dirID = directoryID(directory)
           const markerless = yield* db
             .select({ id: ProjectTable.id, directory: ProjectTable.worktree })
             .from(ProjectTable)
@@ -241,7 +242,7 @@ const layer = Layer.effect(
             {
               projectID: item.projectID,
               directory: item.directory,
-              previous: project.previous ?? ID.global,
+              previous: project.previous ?? (item.projectID === dirID ? ID.global : dirID),
               ...(adopted.length ? { adopted: adopted.map((candidate) => candidate.id) } : {}),
             },
             {
@@ -389,7 +390,7 @@ const layer = Layer.effect(
       // real identity, same as the global-to-identity transition used to.
       const resolved: Resolved = {
         previous,
-        id: id ?? ID.make(Hash.fast(`directory:${canonical}`)),
+        id: id ?? directoryID(AbsolutePath.make(yield* fs.resolve(canonical))),
         directory: repo.worktree,
         canonical,
         vcs: { type: "git" as const, store: repo.commonDirectory },
@@ -432,7 +433,7 @@ const layer = Layer.effect(
       const id = previous ?? (yield* hgRoot(worktree))
       return {
         previous,
-        id: id ?? ID.make(Hash.fast(`directory:${worktree}`)),
+        id: id ?? directoryID(worktree),
         directory: worktree,
         vcs: { type: "hg" as const, store: dotHg },
       }
@@ -444,7 +445,7 @@ const layer = Layer.effect(
         options?.persist === false ? Effect.succeed(project) : persist(project, local)
       if (!local) {
         return yield* save({
-          id: ID.make(Hash.fast(`directory:${input}`)),
+          id: directoryID(input),
           directory: input,
           canonical: input,
           vcs: undefined,
@@ -476,7 +477,7 @@ const layer = Layer.effect(
       }
 
       return yield* save({
-        id: ID.make(Hash.fast(`directory:${directory}`)),
+        id: directoryID(directory),
         directory,
         canonical: directory,
         vcs: undefined,
@@ -538,7 +539,7 @@ export function configured(options?: Options) {
   return makeGlobalNode({
     service: Service,
     layer: options?.now ? layer.pipe(Layer.provide(Layer.succeed(Now, options.now))) : layer,
-    deps: [Bus.node, CrossSpawnSpawner.node, Database.node, FSUtil.node, Git.node, AppProcess.node],
+    deps: [Bus.node, EnvironmentHost.node, Database.node, FSUtil.node, Git.node, AppProcess.node],
   })
 }
 
@@ -548,8 +549,8 @@ export const sweepNode = makeGlobalNode({
   name: "project-archive-sweep",
   layer: Layer.effectDiscard(
     Effect.gen(function* () {
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-      if (spawner === EnvironmentUnavailable.spawner) return
+      const host = yield* EnvironmentHost.Service
+      if (!host.available) return
       const project = yield* Service
       yield* project
         .sweep()
@@ -560,5 +561,5 @@ export const sweepNode = makeGlobalNode({
         )
     }),
   ),
-  deps: [CrossSpawnSpawner.node, node],
+  deps: [EnvironmentHost.node, node],
 })

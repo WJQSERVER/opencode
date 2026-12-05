@@ -462,20 +462,35 @@ describe("Project.resolve", () => {
     }),
   )
 
-  it.live("falls back to a directory-derived id for repo with no commits and no remote", () =>
+  it.live("returns deterministic directory project for git repo with no commits and no remote", () =>
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped()
-      yield* Effect.promise(() => initRepo(tmp.path))
+      const first = path.join(tmp.path, "first")
+      const second = path.join(tmp.path, "second")
+      yield* Effect.promise(async () => {
+        await Promise.all([fs.mkdir(first), fs.mkdir(second)])
+        await Promise.all([initRepo(first), initRepo(second)])
+      })
+      const db = (yield* Database.Service).db
+      yield* db
+        .insert(ProjectTable)
+        .values({ id: Project.ID.global, worktree: abs("/"), sandboxes: [] })
+        .onConflictDoNothing()
+        .run()
       const project = yield* Project.Service
 
-      const result = yield* project.resolve(abs(tmp.path))
+      const result = yield* project.resolve(abs(first))
+      const other = yield* project.resolve(abs(second))
+      const expected = yield* real(first)
 
-      expect(result.id).toBe(Project.ID.make(Hash.fast(`directory:${result.canonical}`)))
+      expect(result.id).toBe(Project.ID.make(Hash.fast(`directory:${expected}`)))
       expect(result.id).not.toBe(Project.ID.global)
-      expect(result.directory).toBe(yield* real(tmp.path))
-      expect(result.canonical).toBe(result.directory)
+      expect(other.id).not.toBe(result.id)
+      expect(result.directory).toBe(expected)
+      expect(result.canonical).toBe(expected)
       expect(result.previous).toBeUndefined()
       expect(result.vcs?.type).toBe("git")
+      expect((yield* project.list()).find((item) => item.id === result.id)?.canonical).toBe(expected)
     }),
   )
 
@@ -614,16 +629,18 @@ describe("Project.resolve", () => {
     }),
   )
 
-  it.live("falls back to a directory-derived id for unreadable mercurial metadata", () =>
+  it.live("returns directory project for unreadable mercurial metadata", () =>
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped()
       yield* Effect.promise(() => fs.mkdir(path.join(tmp.path, ".hg")))
       const project = yield* Project.Service
 
       const result = yield* project.resolve(abs(tmp.path))
+      const expected = yield* real(tmp.path)
 
       expect(result.vcs?.type).toBe("hg")
-      expect(result.id).toBe(Project.ID.make(Hash.fast(`directory:${result.directory}`)))
+      expect(result.id).toBe(Project.ID.make(Hash.fast(`directory:${expected}`)))
+      expect(result.id).not.toBe(Project.ID.global)
     }),
   )
 
@@ -740,8 +757,8 @@ describe("Project.resolve", () => {
       if (!supported) return
       yield* Effect.gen(function* () {
         const project = yield* Project.Service
-        const first = yield* project.resolve(abs(tmp.path))
-        expect(first.id).toBe(Project.ID.make(Hash.fast(`directory:${first.canonical}`)))
+        const expected = yield* real(tmp.path)
+        expect((yield* project.resolve(abs(tmp.path))).id).toBe(Project.ID.make(Hash.fast(`directory:${expected}`)))
         yield* Effect.promise(() =>
           $`git -c user.name=Test -c user.email=test@opencode.test -c commit.gpgsign=false commit --allow-empty -qm root`
             .cwd(tmp.path)

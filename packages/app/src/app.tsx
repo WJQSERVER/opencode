@@ -24,6 +24,7 @@ import { DesktopCommands } from "@/shell/commands/desktop"
 import { KeySequenceHint } from "@/shell/commands/key-sequence"
 import { ProjectIconsProvider } from "@/shell/layout/project-icons"
 import { GlobalProvider } from "@/runtime/server/runtime"
+import { SessionTitleRegeneratorProvider } from "@/session/commands/regenerate-title"
 import { LanguageProvider, UiI18nBridge, type Locale } from "@/runtime/i18n/language"
 import { ServerConnection, ServersProvider } from "@/runtime/server/registry"
 import { SettingsProvider, useSettings } from "@/settings/model"
@@ -125,19 +126,21 @@ export function AppInterface(props: {
   const Root = (rootProps: ParentProps) => (
     <TabsProvider>
       <GlobalProvider>
-        <ProjectIconsProvider>
-          <BodyTypography />
-          <ForceTokenSpeed />
-          <CommandProvider>
-            <DesktopCommands />
-            <VoiceProvider>
-              {props.children}
-              {rootProps.children}
-              <VoiceOverlay />
-            </VoiceProvider>
-            <KeySequenceHint />
-          </CommandProvider>
-        </ProjectIconsProvider>
+        <SessionTitleRegeneratorProvider>
+          <ProjectIconsProvider>
+            <BodyTypography />
+            <ForceTokenSpeed />
+            <CommandProvider>
+              <DesktopCommands />
+              <VoiceProvider>
+                {props.children}
+                {rootProps.children}
+                <VoiceOverlay />
+              </VoiceProvider>
+              <KeySequenceHint />
+            </CommandProvider>
+          </ProjectIconsProvider>
+        </SessionTitleRegeneratorProvider>
       </GlobalProvider>
     </TabsProvider>
   )
