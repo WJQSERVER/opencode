@@ -1092,7 +1092,7 @@ export const goLimitRetryDocument = document(
       content: [],
       retry: {
         attempt: 2,
-        at: STORY_TIME + 5 * 60 * 60_000,
+        at: LAB_TIME + 5 * 60 * 60_000,
         error: {
           type: "provider.go-limit",
           message: "OpenCode Go 5 Hour usage limit reached.",

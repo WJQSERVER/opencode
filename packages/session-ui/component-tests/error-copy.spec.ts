@@ -1,7 +1,7 @@
-import { expect, story } from "../../stories/playwright/story"
+import { expect, test } from "../../lab/playwright/test"
 
 // The copy buttons write the full error text, keeping the `Error:` prefix, cause and body.
-story("new timeline error card copies the full error", async ({ mount, page }) => {
+test("new timeline error card copies the full error", async ({ mount, page }) => {
   const root = await mount("next-tools-error-card--all")
   const card = root.locator('[data-kind="tool-error-card"]').filter({ hasText: "Patch" })
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"])
@@ -15,7 +15,7 @@ story("new timeline error card copies the full error", async ({ mount, page }) =
     )
 })
 
-story("session error card copies the full message", async ({ mount, page }) => {
+test("session error card copies the full message", async ({ mount, page }) => {
   const root = await mount("current-session-error-card--provider-errors")
   const card = root.locator('[data-kind="session-error-card"]').first()
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"])
@@ -26,7 +26,7 @@ story("session error card copies the full message", async ({ mount, page }) => {
   )
 })
 
-story("legacy tool error card copies the full error, not the cleaned text", async ({ mount, page }) => {
+test("legacy tool error card copies the full error, not the cleaned text", async ({ mount, page }) => {
   const root = await mount("components-tool-error-card--all", {
     args: { tool: "shell", error: "Error: boom", defaultOpen: true },
   })
