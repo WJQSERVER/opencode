@@ -8,6 +8,8 @@ import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Cause, Effect, Exit, Result, type Schema, Scope } from "effect"
 import { Agent } from "../../agent.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
+import { CodeModeRepl } from "../../codemode/repl.js"
+import { CodeModeJob } from "../../codemode/job.js"
 import { Config } from "../../config.js"
 import { Flag } from "../../flag.js"
 import { Job } from "../../job.js"
@@ -27,16 +29,25 @@ import { resolveModelRef } from "./subagent.js"
 import skillContent from "./codemode-agents.md" with { type: "text" }
 
 /** The tool an agent() child with a schema returns its result through. Only those children see it. */
-export const OUTPUT_TOOL = CodeModeAgents.OUTPUT_TOOL
+const OUTPUT_TOOL = CodeModeAgents.OUTPUT_TOOL
 
 const DEFAULT_AGENT = "general"
 const LLM_ATTEMPTS = 3
 /** Rounds a resumed agent() wait allows its child to consume its own script notices before giving up. */
 const BACKGROUND_ROUNDS = 100
-/** How long to wait for a settled script to admit its notice before checking the child again. */
-const BACKGROUND_POLL = 10
 
-export const SkillDescription =
+const REMINDER_PROMPT = `You ended without calling ${OUTPUT_TOOL}. Call it now with your result, and do nothing else.`
+
+const schemaMissError = (sessionID: SessionSchema.ID) =>
+  new CodeModeAgents.CallError({
+    message: `The agent finished without returning a result that matches the schema (session ${sessionID}).`,
+    limit: false,
+  })
+
+const assistantCallError = (sessionID: SessionSchema.ID, error: { readonly message: string; readonly type: string }) =>
+  new CodeModeAgents.CallError({ message: `${error.message} (session ${sessionID})`, limit: isLimit(error.type) })
+
+const SkillDescription =
   "Read before writing a Code Mode script that calls agent(), agent.start() or llm(): the full API, schemas, and patterns for fanning work out, verifying it and combining the results."
 
 export const Plugin = {
@@ -53,6 +64,7 @@ export const Plugin = {
     const registry = yield* CodeModeAgents.Service
     const skills = yield* Skill.Service
     const jobs = yield* Job.Service
+    const repl = yield* CodeModeRepl.Service
     const pluginScope = yield* Effect.scope
 
     const expectedOutput = (sessionID: SessionSchema.ID) =>
@@ -64,6 +76,11 @@ export const Plugin = {
         }),
         Effect.orElseSucceed(() => undefined),
       )
+
+    const lastAssistant = (sessionID: SessionSchema.ID) =>
+      sessions
+        .messages({ sessionID, limit: 1, order: "desc", type: "assistant" })
+        .pipe(Effect.map(([message]) => (message?.type === "assistant" ? message : undefined)))
 
     yield* ctx.tool
       .transform((editor) =>
@@ -125,6 +142,7 @@ export const Plugin = {
             .pipe(Effect.ignore)
         }
         yield* stopTree(childID).pipe(Effect.ignore)
+        repl.forget(childID)
       })
 
     // Only inspects assistant messages created after `afterID`, so a later ask() never reads a prior turn's output.
@@ -228,45 +246,29 @@ export const Plugin = {
       const retries = input.retries ?? 0
       const task = frame(input.prompt, output !== undefined)
 
-      // The child's own Code Mode scripts whose result arrives as a notice in its inbox. Shells, images and videos
-      // may deliberately outlive a subagent's turn; a script is the work the child was started to finish.
-      const childScripts = jobs.pendingBackground.pipe(
-        Effect.map((items) =>
-          items.filter((item) => item.recovery.kind === "codemode" && item.recovery.sessionID === childID),
-        ),
-      )
-
       // A resumed child can end its turn while its own resumed script is still running. The script's notice is a later
       // turn that wakes the child, so wait for it and resume the child again before reading its reply. Closing the
-      // child here would cancel the script it is still waiting on and report the interim text as the result.
+      // child here would cancel the script it is still waiting on and report the interim text as the result. The
+      // script itself is not visible in the job table after it settles: its delivery admits the notice, so wait on
+      // that delivery instead of polling for the row.
       const awaitScripts = Effect.fnUntraced(function* (): Effect.fn.Return<unknown> {
-        for (let round = 0; round < BACKGROUND_ROUNDS; round++) {
-          const scripts = yield* childScripts
-          const running = scripts.filter((item) => item.status === "running")
-          if (running.length > 0) {
-            yield* Effect.forEach(running, (item) => jobs.wait({ id: item.id }), { discard: true })
+        for (let turn = 0; turn < BACKGROUND_ROUNDS; ) {
+          if (yield* CodeModeJob.waitBackground(childID)) continue
+          // A wake may already have started the child's next turn, which promotes the notice and leaves none in the
+          // inbox while it still runs. Wait for that turn before reading the reply.
+          if ((yield* sessions.active).has(childID)) {
+            yield* sessions.wait(childID).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
             continue
           }
-          // A settled script admits its notice before it acknowledges its outbox row. Wait for the row, so the resume
-          // below cannot run before the notice is in the child's inbox.
-          if (scripts.length > 0) {
-            yield* Effect.sleep(BACKGROUND_POLL)
-            continue
-          }
-          const pending = yield* sessions.inbox(childID).pipe(Effect.orElseSucceed(() => []))
-          if (pending.some((item) => item.type === "synthetic")) {
-            const resumed = yield* Effect.result(
-              sessions.resume(childID).pipe(Effect.catchTag("Session.ClosedError", () => Effect.void)),
-            )
-            if (Result.isFailure(resumed)) return resumed.failure
-            continue
-          }
-          // The notice's wake may already have started the child's next turn, which promotes the notice and leaves
-          // neither row while it still runs. Wait for that turn before reading the reply.
-          yield* sessions.wait(childID).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
-          const settled = yield* childScripts
-          const notices = yield* sessions.inbox(childID).pipe(Effect.orElseSucceed(() => []))
-          if (settled.length === 0 && !notices.some((item) => item.type === "synthetic")) return undefined
+          const hasNotice = (yield* sessions.inbox(childID).pipe(Effect.orElseSucceed(() => []))).some(
+            (item) => item.type === "synthetic" && item.payload.metadata?.source === "codemode",
+          )
+          if (!hasNotice) return undefined
+          turn++
+          const next = yield* Effect.result(
+            sessions.resume(childID).pipe(Effect.catchTag("Session.ClosedError", () => Effect.void)),
+          )
+          if (Result.isFailure(next)) return next.failure
         }
         return undefined
       })
@@ -283,30 +285,11 @@ export const Plugin = {
             ),
           )
 
-      const reminderText = `You ended without calling ${OUTPUT_TOOL}. Call it now with your result, and do nothing else.`
-
-      const callError = (error: { readonly message: string; readonly type: string }) =>
-        new CodeModeAgents.CallError({
-          message: `${error.message} (session ${childID})`,
-          limit: isLimit(error.type),
-        })
-
       // A failed attempt retries the task in the same child while retries remain, counting attempts already recorded
-      // in its history so a resume never starts the count over.
+      // in its history so a resume never starts the count over. A schema miss is a failed attempt too.
       const failed = (error: CodeModeAgents.CallError): Effect.Effect<unknown, unknown> =>
         Effect.gen(function* () {
           if (error.limit || (yield* taskPrompts()) > retries) return yield* error
-          yield* sessions.prompt({ sessionID: childID, text: task })
-          return yield* attempt()
-        })
-
-      // A schema miss is a failed attempt too: run the task again while retries remain.
-      const schemaMiss = (): Effect.Effect<unknown, unknown> =>
-        Effect.gen(function* () {
-          if ((yield* taskPrompts()) > retries)
-            return yield* fail(
-              `The agent finished without returning a result that matches the schema (session ${childID}).`,
-            )
           yield* sessions.prompt({ sessionID: childID, text: task })
           return yield* attempt()
         })
@@ -319,8 +302,8 @@ export const Plugin = {
             sessions.resume(childID).pipe(Effect.catchTag("Session.ClosedError", () => Effect.void)),
           )
           const background = fullCodemode ? yield* awaitScripts() : undefined
-          const [last] = yield* sessions.messages({ sessionID: childID, limit: 1, order: "desc", type: "assistant" })
-          if (last?.type === "assistant" && last.error !== undefined) return yield* failed(callError(last.error))
+          const last = yield* lastAssistant(childID)
+          if (last?.error !== undefined) return yield* failed(assistantCallError(childID, last.error))
           if (Result.isFailure(resumed)) return yield* Effect.fail(resumed.failure)
           if (background !== undefined) return yield* Effect.fail(background)
           if (output === undefined) return SubagentCompletion.text(last)
@@ -329,23 +312,18 @@ export const Plugin = {
           // One reminder per attempt: a model that answered in text usually calls the tool when told. A resumed wait
           // finds that reminder as the latest user turn already, and resume above waited for its answer to settle.
           const [lastUser] = yield* sessions.messages({ sessionID: childID, limit: 1, order: "desc", type: "user" })
-          if (lastUser?.type === "user" && lastUser.text === reminderText) return yield* schemaMiss()
-          yield* sessions.prompt({ sessionID: childID, text: reminderText })
+          if (lastUser?.type === "user" && lastUser.text === REMINDER_PROMPT)
+            return yield* failed(schemaMissError(childID))
+          yield* sessions.prompt({ sessionID: childID, text: REMINDER_PROMPT })
           const reminder = yield* Effect.result(sessions.resume(childID))
           const reminded = yield* recordedOutput(childID, output)
           if (reminded !== undefined) return reminded.value
           if (Result.isFailure(reminder)) {
-            const [lastReminder] = yield* sessions.messages({
-              sessionID: childID,
-              limit: 1,
-              order: "desc",
-              type: "assistant",
-            })
-            if (lastReminder?.type === "assistant" && lastReminder.error !== undefined)
-              return yield* failed(callError(lastReminder.error))
+            const lastReminder = yield* lastAssistant(childID)
+            if (lastReminder?.error !== undefined) return yield* failed(assistantCallError(childID, lastReminder.error))
             return yield* Effect.fail(reminder.failure)
           }
-          return yield* schemaMiss()
+          return yield* failed(schemaMissError(childID))
         })
       // Close and tear down the child on success or terminal failure, never when interrupted (e.g. program.suspend()).
       // Real aborts run cancelAgent below.
@@ -412,12 +390,7 @@ export const Plugin = {
           // Runs one turn until idle, admitting the prompt with resume: false so execution runs through sessions.resume.
           const drainTurn = (text: string): Effect.Effect<SessionMessage.Info | undefined, CodeModeAgents.CallError> =>
             Effect.gen(function* () {
-              const [before] = yield* sessions.messages({
-                sessionID: child.id,
-                limit: 1,
-                order: "desc",
-                type: "assistant",
-              })
+              const before = yield* lastAssistant(child.id)
               yield* sessions.prompt({ sessionID: child.id, text, resume: false })
               yield* sessions
                 .resume(child.id)
@@ -426,18 +399,9 @@ export const Plugin = {
                     sessions.interrupt(child.id).pipe(Effect.andThen(sessions.wait(child.id).pipe(Effect.ignore))),
                   ),
                 )
-              const [last] = yield* sessions.messages({
-                sessionID: child.id,
-                limit: 1,
-                order: "desc",
-                type: "assistant",
-              })
+              const last = yield* lastAssistant(child.id)
               if (last === undefined || last.id === before?.id) return undefined
-              if (last.type === "assistant" && last.error !== undefined)
-                return yield* new CodeModeAgents.CallError({
-                  message: `${last.error.message} (session ${child.id})`,
-                  limit: isLimit(last.error.type),
-                })
+              if (last.error !== undefined) return yield* assistantCallError(child.id, last.error)
               return last
             }).pipe(Effect.mapError(callError))
 
@@ -447,13 +411,7 @@ export const Plugin = {
           ): Effect.Effect<unknown, CodeModeAgents.CallError> =>
             Effect.gen(function* () {
               const output = askInput.output
-              const [beforeAsk] = yield* sessions.messages({
-                sessionID: child.id,
-                limit: 1,
-                order: "desc",
-                type: "assistant",
-              })
-              const askAfterID = beforeAsk?.id
+              const askAfterID = (yield* lastAssistant(child.id))?.id
               const firstTurn = (yield* sessions.messages({ sessionID: child.id, limit: 1, type: "user" })).length === 0
               const promptText = firstTurn
                 ? frame(askInput.message, output !== undefined)
@@ -471,14 +429,9 @@ export const Plugin = {
                 const first = yield* recordedOutput(child.id, output, askAfterID)
                 if (first !== undefined) return first.value
                 // One reminder: a model that answered in text usually calls the tool when told.
-                yield* drainTurn(
-                  `You ended without calling ${OUTPUT_TOOL}. Call it now with your result, and do nothing else.`,
-                )
+                yield* drainTurn(REMINDER_PROMPT)
                 const second = yield* recordedOutput(child.id, output, askAfterID)
-                if (second === undefined)
-                  return yield* fail(
-                    `The agent finished without returning a result that matches the schema (session ${child.id}).`,
-                  )
+                if (second === undefined) return yield* schemaMissError(child.id)
                 return second.value
               }).pipe(
                 Effect.ensuring(
@@ -526,9 +479,7 @@ export const Plugin = {
           const worker = yield* CodeModeWorker.make({
             id: child.id,
             scope: workerScope,
-            gate:
-              input.gate ??
-              ((effect, retries = 0) => effect.pipe(Effect.retry({ times: retries, while: (error) => !error.limit }))),
+            gate: input.gate,
             runAsk,
             listJobs,
             onStop: () =>

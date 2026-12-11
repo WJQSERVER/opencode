@@ -15,6 +15,7 @@ type Init = {
   readonly method?: string
   readonly headers?: Record<string, string> | Array<[string, string]>
   readonly body?: string | Uint8Array<ArrayBuffer> | URLSearchParams | Blob
+  readonly redirect?: "follow" | "manual" | "error"
 }
 
 const fetch = (input: string | URL, given: Init = {}) =>
@@ -44,33 +45,22 @@ const fetch = (input: string | URL, given: Init = {}) =>
     if (parsed?.protocol === "opencode:") return yield* fetchOpencode(url, init)
     const execution = yield* CodeModeExecution.Service
     const permission = yield* Permission.Service
-    const source = { type: "tool" as const, messageID: execution.messageID, id: execution.id }
     // The same rules as the webfetch tool, so a URL denied there is denied here.
-    yield* permission
-      .assert({
-        action: "webfetch",
-        resources: [url],
-        save: Permission.site(url),
-        metadata: display([input, init]),
-        sessionID: execution.sessionID,
-        agent: execution.agent,
-        source,
-      })
-      .pipe(
-        // The feedback is the user talking to the model, so it must reach the program as the error's message.
-        Effect.catchTag("Permission.CorrectedError", (error) =>
-          Effect.fail(new Error(`The user rejected fetching ${url}: ${error.feedback}`)),
-        ),
-      )
-    // Redirects are followed here so each new URL meets the same deny rules as the webfetch tool's hops.
+    yield* ask(permission, url, {
+      action: "webfetch",
+      resources: [url],
+      save: Permission.site(url),
+      metadata: display([input, init]),
+      ...Permission.invocation(execution),
+    })
+    // Redirects are followed here so each new URL meets the same deny rules as the webfetch tool's hops. A "manual"
+    // redirect returns the redirect response itself, as Bun's and Node's fetch do.
     const check = (next: string) =>
       permission.assertNotDenied({
         action: "webfetch",
         resources: [next],
         metadata: { ...display([next, init]), redirectedFrom: url },
-        sessionID: execution.sessionID,
-        agent: execution.agent,
-        source,
+        ...Permission.invocation(execution),
       })
     const signal = AbortSignal.any([execution.signal, AbortSignal.timeout(TIMEOUT_MS)])
     let target = url
@@ -81,9 +71,11 @@ const fetch = (input: string | URL, given: Init = {}) =>
         catch: (error) => error,
       })
       const location = response.headers.get("location")
-      if (!redirectStatuses.has(response.status) || location === null)
-        return watchedResponse(response, redirects > 0, execution.runID, execution.signal)
+      if (!redirectStatuses.has(response.status) || location === null || init.redirect === "manual")
+        return streamingResponse(response, redirects > 0)
       yield* Effect.tryPromise({ try: async () => response.body?.cancel(), catch: (error) => error })
+      if (init.redirect === "error")
+        return yield* Effect.fail(new TypeError(`fetch got a redirect from ${target} with redirect: "error".`))
       if (redirects >= MAX_REDIRECTS)
         return yield* Effect.fail(new Error(`Too many redirects (more than ${MAX_REDIRECTS})`))
       const next = new URL(location, target)
@@ -98,7 +90,17 @@ const fetch = (input: string | URL, given: Init = {}) =>
     }
   })
 
-export const MAX_REDIRECTS = 20
+// The feedback is the user talking to the model, so it must reach the program as the error's message.
+const ask = (permission: Permission.Interface, url: string, request: Parameters<Permission.Interface["assert"]>[0]) =>
+  permission
+    .assert(request)
+    .pipe(
+      Effect.catchTag("Permission.CorrectedError", (error) =>
+        Effect.fail(new Error(`The user rejected fetching ${url}: ${error.feedback}`)),
+      ),
+    )
+
+const MAX_REDIRECTS = 20
 const redirectStatuses = new Set([301, 302, 303, 307, 308])
 
 // No timeout: the request runs in this process and ends with the execute call.
@@ -109,24 +111,15 @@ const fetchOpencode = (url: string, init: Init) =>
     const path = yield* CodeModeApi.path(url, execution.sessionID)
     const api = Option.getOrElse(yield* Effect.serviceOption(CodeModeApi.Service), () => CodeModeApi.unavailable)
     const method = (init.method ?? "GET").toUpperCase()
-    const source = { type: "tool" as const, messageID: execution.messageID, id: execution.id }
     // The call is checked as the `opencode api` command that would make it, so shell rules for that command cover it
     // too, and saving approval saves what the shell tool saves for it.
-    yield* permission
-      .assert({
-        action: "shell",
-        resources: [`opencode api ${method.toLowerCase()} ${path}`],
-        save: ["opencode *"],
-        metadata: display([url, init]),
-        sessionID: execution.sessionID,
-        agent: execution.agent,
-        source,
-      })
-      .pipe(
-        Effect.catchTag("Permission.CorrectedError", (error) =>
-          Effect.fail(new Error(`The user rejected fetching ${url}: ${error.feedback}`)),
-        ),
-      )
+    yield* ask(permission, url, {
+      action: "shell",
+      resources: [`opencode api ${method.toLowerCase()} ${path}`],
+      save: ["opencode *"],
+      metadata: display([url, init]),
+      ...Permission.invocation(execution),
+    })
     const headers = new Headers(init.headers)
     // Without a directory the server would answer for its own default Location, not the session's.
     const location = yield* Effect.serviceOption(Location.Service)
@@ -140,7 +133,7 @@ const fetchOpencode = (url: string, init: Init) =>
         signal: execution.signal,
       }),
     )
-    return watchedResponse(response, false, execution.runID, execution.signal)
+    return streamingResponse(response, false)
   })
 
 // The request a browser sends after a redirect: 303, and 301/302 after a POST, become a GET without a body, and
@@ -162,92 +155,13 @@ const redirected = (request: Init, status: number, from: string, to: URL): Init 
   }
 }
 
-/** A response whose `response` is watched only when psychoscript reads it, after the Effect that fetched it ended. */
-const watchedResponse = (response: Response, redirected: boolean, runID: string | undefined, signal: AbortSignal) => {
-  const result = new Extension.StreamingResponse(response, redirected)
-  Object.defineProperty(result, "response", {
-    configurable: true,
-    get: () => watch(runID, response, signal),
-  })
-  return result
-}
-
 /**
- * A fetch response's body is live host state that a snapshot cannot keep: psychoscript saves the response's methods
- * as lost. A response the program still holds is given as a proxy, so `suspend` can tell it apart from one the
- * program dropped, whose body may still be alive in the host.
+ * A fetch response's body is live host state that a snapshot cannot keep: psychoscript refuses to suspend a run whose
+ * saved state would still reach the response, its body, or a reader or iterator taken from it, while the body can still
+ * deliver data. It decides that from what the snapshot reaches, so a response the script dropped never blocks.
  */
-const liveResponses = new Map<string, Set<WeakRef<Response>>>()
-// The body methods read the whole body, which may leave its stream locked in some Bun versions.
-const fullyRead = new WeakSet<Response>()
-const targets = new WeakMap<Response, Response>()
-
-const liveBody = (response: Response) => {
-  const target = targets.get(response) ?? response
-  const body = target.body
-  return body !== null && !fullyRead.has(target) && (!target.bodyUsed || body.locked)
-}
-
-const handler = (target: Response, runID: string, signal: AbortSignal): ProxyHandler<Response> => ({
-  get(_, key) {
-    if (key === "clone")
-      return () => {
-        const copy = target.clone()
-        // Bun's fetch and undici name Response differently; the object a clone gives is the same shape.
-        return watch(runID, copy as Response, signal)
-      }
-    if (key === "text" || key === "json" || key === "bytes" || key === "arrayBuffer") fullyRead.add(target)
-    const value = (target as unknown as Record<PropertyKey, unknown>)[key]
-    return typeof value === "function" ? value.bind(target) : value
-  },
-})
-
-/** A response that remembers each clone, so one the program keeps is tracked too. */
-const watch = (runID: string | undefined, response: Response, signal: AbortSignal) => {
-  if (runID === undefined || signal.aborted || !liveBody(response)) return response
-  const watched: Response = new Proxy(response, handler(response, runID, signal))
-  targets.set(watched, response)
-  const known = liveResponses.get(runID)
-  const tracked = known ?? new Set<WeakRef<Response>>()
-  if (known === undefined) {
-    liveResponses.set(runID, tracked)
-    // The run ended: a resume in this process tracks its own responses.
-    signal.addEventListener(
-      "abort",
-      () => {
-        if (liveResponses.get(runID) === tracked) liveResponses.delete(runID)
-      },
-      { once: true },
-    )
-  }
-  tracked.add(new WeakRef(watched))
-  return watched
-}
-
-/** Whether any run still watches a response whose body can deliver data, whether or not the script still holds it. */
-export const hasWatchedResponse = () => {
-  for (const tracked of liveResponses.values()) {
-    for (const ref of tracked) {
-      const response = ref.deref()
-      if (response !== undefined && liveBody(response)) return true
-    }
-  }
-  return false
-}
-
-/** Whether a run holds a fetch response whose body can still deliver data, which a snapshot cannot keep. */
-export const holdsLiveResponse = (runID: string) => {
-  const tracked = liveResponses.get(runID)
-  if (tracked === undefined) return false
-  const holding = new Set<WeakRef<Response>>()
-  for (const ref of tracked) {
-    const response = ref.deref()
-    if (response !== undefined && liveBody(response)) holding.add(ref)
-  }
-  if (holding.size === 0) liveResponses.delete(runID)
-  else liveResponses.set(runID, holding)
-  return holding.size > 0
-}
+const streamingResponse = (response: Response, redirected: boolean) =>
+  new Extension.StreamingResponse(response, redirected)
 
 export const extension = Extension.make({
   name: "fetch",

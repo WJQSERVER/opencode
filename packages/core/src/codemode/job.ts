@@ -6,6 +6,8 @@ import { extension } from "mime-types"
 import { Flag } from "../flag.js"
 import { Job } from "../job.js"
 import { CodeModeAgents } from "./agents.js"
+import { CodeModeJobRun } from "./job-run.js"
+import { CodeModeRepl } from "./repl.js"
 import { CodeModeTool } from "./tool.js"
 import { BackgroundResult } from "../session/background-result.js"
 import type { Session } from "../session.js"
@@ -51,17 +53,14 @@ type Run = (context: Tool.Context, execute: Execute, options?: Options) => Retur
 /** Only a session drain can hand off work and report its result. */
 export const Current = Context.Reference<Run | undefined>("@opencode/CodeModeJob", { defaultValue: () => undefined })
 
-/**
- * The run a Code Mode job owns. Its script uses this instead of a fresh `cmr_` ID, so a handoff's snapshot is found
- * again by the job's ID. Only the job provides it: other blocking work (such as a subagent) must not name a script.
- */
-export const RunID = Context.Reference<string | undefined>("@opencode/CodeModeJob/RunID", {
-  defaultValue: () => undefined,
-})
+export const RunID = CodeModeJobRun.RunID
+
+const textOf = (content: ReadonlyArray<Tool.Content>) =>
+  content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
 
 const truncate = Effect.fnUntraced(function* (output: ToolOutput.Interface, text: string) {
   const bounded = yield* output.truncate({ content: [{ type: "text", text }] })
-  return bounded.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+  return textOf(bounded.content)
 })
 
 // Runs an execute call and turns its exit into the job's output, bounding what the step itself would.
@@ -91,19 +90,36 @@ const finish = (
       yield* Deferred.done(result, bounded)
       if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
         // A handoff that saved this script leaves it to the next server, which resumes it and reports how it ended.
-        // Settling the job here would publish it as cancelled while this server is still up; a failed handoff releases
-        // the job to settle cancelled. Parking stays interruptible, so a stop of this server's own can end it.
+        // Settling the job here would publish it as cancelled while this server is still up. Parking only returns when
+        // a failed handoff released the job, since a stop of this server's own interrupts the parking fiber; no next
+        // server will report this script, so settle it as failed rather than leaving its notice to a restart.
         yield* restore(CodeModeTool.parkSaved(id))
-        return yield* Effect.failCause(exit.cause)
+        return yield* Effect.fail(new Error("Interrupted by server restart."))
       }
-      const text = Exit.isFailure(bounded)
-        ? Cause.pretty(bounded.cause)
-        : bounded.value.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+      const text = Exit.isFailure(bounded) ? Cause.pretty(bounded.cause) : textOf(bounded.value.content)
       const body = single ? text : yield* truncate(output, text)
       if (Exit.isFailure(exit) || exit.value.metadata?.error === true) return yield* Effect.fail(new Error(body))
       return body
     }),
   )
+
+/** The deliveries a session's settled jobs are writing, so a wait sees a notice without polling the job table. */
+const deliveries = new Map<SessionSchema.ID, Set<Deferred.Deferred<void>>>()
+
+/**
+ * Waits for a script's notice to be admitted, and says whether the session had a delivery to wait for. A job settles
+ * before its delivery runs, so the outbox row alone cannot tell an `agent()` wait that the script's result reached
+ * the child.
+ */
+export const waitBackground = (sessionID: SessionSchema.ID): Effect.Effect<boolean> =>
+  Effect.suspend(() => {
+    const active = deliveries.get(sessionID)
+    if (!active || active.size === 0) return Effect.succeed(false)
+    return Effect.forEach([...active], (done) => Deferred.await(done), {
+      concurrency: "unbounded",
+      discard: true,
+    }).pipe(Effect.as(true))
+  })
 
 // Waits for a background job to settle and tells the session how its script ended.
 const deliver = (input: {
@@ -115,19 +131,28 @@ const deliver = (input: {
   readonly notificationID: SessionMessage.ID
   readonly worker: boolean
   /**
-   * For a resumed job: whether its session was durably marked closed. No worker is open yet at boot, so the in-process
-   * handle set cannot tell a torn-down worker from one waiting for this notice.
+   * Whether the session this script ran for was torn down, so its notice must not wake anything. A resumed job reads
+   * the persisted marker: no worker is open yet at boot, so the in-process handle set cannot tell a torn-down worker
+   * from one waiting for this notice.
    */
-  readonly closed?: Effect.Effect<boolean>
+  readonly closed: Effect.Effect<boolean>
   readonly result: Deferred.Deferred<Tool.NormalizedResult, Tool.Error>
   readonly scope: Scope.Scope
-}) =>
-  Effect.gen(function* () {
+  readonly repl?: CodeModeRepl.Interface
+}) => {
+  // Registered before the fork: a job that already settled, or was cancelled, completes synchronously inside
+  // forkIn, so an entry added after it would leave a dead one that waitBackground waits on forever.
+  const done = Deferred.makeUnsafe<void>()
+  const active = deliveries.get(input.sessionID) ?? new Set<Deferred.Deferred<void>>()
+  active.add(done)
+  deliveries.set(input.sessionID, active)
+  return Effect.gen(function* () {
     const { info } = yield* input.jobs.wait({ id: input.id })
-    // Session removal or worker teardown cancels the job and removes its outbox row.
-    if (!info || info.status === "cancelled") return
-    const closed =
-      input.closed === undefined ? input.worker && !CodeModeAgents.isOpenWorker(input.sessionID) : yield* input.closed
+    // Session removal or worker teardown cancels the job and removes its outbox row. A quiet cancel maps its info to
+    // none; a caller cancel is reported here like any other outcome, while a teardown cancel stays silent so it does
+    // not wake the session it interrupted.
+    if (!info || (info.status === "cancelled" && !(yield* input.jobs.isCancelled(input.id)))) return
+    const closed = yield* input.closed
     if (CodeModeAgents.isStopping(input.sessionID) || closed) {
       yield* input.jobs.completeBackground(input.notificationID)
       return
@@ -157,7 +182,20 @@ const deliver = (input: {
       })
       .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
     yield* input.jobs.completeBackground(input.notificationID)
-  }).pipe(Effect.interruptible, Effect.forkIn(input.scope, { startImmediately: true }), Effect.asVoid)
+  }).pipe(
+    Effect.interruptible,
+    Effect.ensuring(
+      Effect.sync(() => {
+        input.repl?.unmarkBackground(input.id)
+        active.delete(done)
+        if (active.size === 0 && deliveries.get(input.sessionID) === active) deliveries.delete(input.sessionID)
+        Deferred.doneUnsafe(done, Exit.void)
+      }),
+    ),
+    Effect.forkIn(input.scope, { startImmediately: true }),
+    Effect.asVoid,
+  )
+}
 
 /**
  * Resumes a suspended execute call after a restart as the job that was running it. The job keeps its ID and outbox row,
@@ -177,8 +215,10 @@ export const resume = Effect.fnUntraced(function* (input: {
   readonly closed: Effect.Effect<boolean>
   readonly execute: Effect.Effect<Tool.NormalizedResult, Tool.Error>
   readonly started: Effect.Effect<void>
+  readonly repl?: CodeModeRepl.Interface
 }) {
   const result = yield* Deferred.make<Tool.NormalizedResult, Tool.Error>()
+  input.repl?.markBackground(input.sessionID, input.background.id)
   yield* input.jobs.start({
     id: input.background.id,
     type: "codemode",
@@ -200,6 +240,7 @@ export const resume = Effect.fnUntraced(function* (input: {
     closed: input.closed,
     result,
     scope: input.scope,
+    repl: input.repl,
   })
 })
 
@@ -215,6 +256,7 @@ export const make = Effect.fnUntraced(function* (
   })
   if (Option.isNone(services)) return
   const { flags, output } = services.value
+  const repl = Option.getOrUndefined(yield* Effect.serviceOption(CodeModeRepl.Service))
 
   return Effect.fn("CodeModeJob.execute")(function* (context: Tool.Context, execute: Execute, options?: Options) {
     if (!(yield* flags.enabled("full_codemode"))) return yield* execute(context)
@@ -269,6 +311,7 @@ export const make = Effect.fnUntraced(function* (
         }
         const job = yield* jobs.background(id)
         if (!job?.notificationID) return yield* Effect.interrupt
+        if (repl !== undefined && (yield* flags.enabled("codemode_repl"))) repl.markBackground(sessionID, id)
         // Drain the last progress publication before the tool row becomes terminal.
         yield* progress.withPermit(Deferred.succeed(detached, undefined))
         yield* deliver({
@@ -279,8 +322,10 @@ export const make = Effect.fnUntraced(function* (
           sessionID,
           notificationID: job.notificationID,
           worker,
+          closed: Effect.sync(() => worker && !CodeModeAgents.isOpenWorker(sessionID)),
           result,
           scope,
+          repl,
         })
         const text = options?.background
           ? `Script ${id} started in the background. Its result will arrive as a <background-result> message, even after you end your turn.`

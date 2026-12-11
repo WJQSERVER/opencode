@@ -1042,6 +1042,8 @@ function renderable(
 
   if (content.name === "todowrite") return false
 
+  if (content.name === "request_secret") return true
+
   if (content.name === "question") return content.state.status !== "streaming" && content.state.status !== "running"
 
   return true
@@ -1148,7 +1150,8 @@ function toolGroupType(
   editExpanded: boolean,
   hasContextGroup: boolean,
 ) {
-  if (content.name === "question" || currentToolHasLoadedFiles(content)) return undefined
+  if (content.name === "request_secret" || content.name === "question" || currentToolHasLoadedFiles(content))
+    return undefined
 
   if (content.state.status === "error") {
     if ((content.name === "shell" || content.name === "execute") && shellExpanded) return undefined

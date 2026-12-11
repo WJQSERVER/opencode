@@ -26,15 +26,18 @@ export const stage = Effect.fn("SessionRevert.stage")(function* (input: {
   session: SessionSchema.Info
   messageID: SessionMessage.ID
   files?: boolean
+  /** Runs after validating `messageID` and before capturing or restoring files. */
+  beforeRestore?: Effect.Effect<void>
 }) {
   const instances = yield* Instance.Service
   const database = yield* Database.Service
   const bus = yield* Bus.Service
 
   return yield* Effect.gen(function* () {
+    const next = yield* plan(database.db, { sessionID: input.session.id, messageID: input.messageID })
+    if (input.beforeRestore !== undefined) yield* input.beforeRestore
     const snapshot = yield* Snapshot.Service
     const original = input.session.revert?.snapshot ?? (yield* snapshot.capture())
-    const next = yield* plan(database.db, { sessionID: input.session.id, messageID: input.messageID })
     const restore = new Map<RelativePath, Snapshot.ID>()
     if (original) {
       for (const file of input.session.revert?.files ?? []) restore.set(RelativePath.make(file.file), original)
