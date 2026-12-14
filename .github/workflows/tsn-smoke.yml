@@ -1,0 +1,75 @@
+name: tsn-smoke
+
+# Experimental: compiles the OpenCode server with tsn (https://tsn.build), a native
+# TypeScript compiler, and boots the result with script/tsn-smoke.ts.
+#
+# This is not part of the release path. tsn supports Linux x86_64/aarch64 and macOS
+# arm64 only, so it runs on Linux x64 here, and Bun remains the shipped runtime.
+# Its diagnostics are the experiment's output: read the log, do not gate on it.
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Weekly, Monday 05:00 UTC.
+    - cron: "0 5 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TSN_VERSION: v0.3.2
+  # sha256 of tsn-linux-x86_64.tar.gz for TSN_VERSION, from the release's SHA256SUMS.txt.
+  TSN_LINUX_X64_SHA256: 9f0a519a38000b3a57c6275bd9917db2e35f3eef272440f0b4b03f10d617e79e
+
+jobs:
+  compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: ./.github/actions/setup-bun
+
+      - name: Install tsn
+        run: |
+          mkdir -p "$HOME/.tsn"
+          curl -fsSL -o /tmp/tsn.tar.gz \
+            "https://github.com/typenoon/tsn/releases/download/${TSN_VERSION}/tsn-linux-x86_64.tar.gz"
+          echo "${TSN_LINUX_X64_SHA256}  /tmp/tsn.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/tsn.tar.gz -C "$HOME/.tsn" --strip-components=1
+          echo "TSN_HOME=$HOME/.tsn" >> "$GITHUB_ENV"
+          echo "TSN_LIB=$HOME/.tsn/lib" >> "$GITHUB_ENV"
+          echo "$HOME/.tsn/bin" >> "$GITHUB_PATH"
+
+      - name: Verify toolchain
+        run: |
+          tsn --version
+          gcc --version | head -1
+
+      - name: Check (informational)
+        # Reports the checker's diagnostics without stopping the experiment there; the build
+        # below runs with type checking off so compiler errors surface on their own.
+        run: |
+          set +e
+          tsn check packages/cli/src/index.ts --format json > "$RUNNER_TEMP/tsn-check.json"
+          echo "tsn check exit: $?"
+          tail -c 8000 "$RUNNER_TEMP/tsn-check.json"
+
+      - name: Upload check diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tsn-check
+          path: ${{ runner.temp }}/tsn-check.json
+          if-no-files-found: ignore
+
+      - name: Compile
+        env:
+          TSN_NO_TYPECHECK: "1"
+        run: tsn build packages/cli/src/index.ts -o "$RUNNER_TEMP/opencode-tsn" --release --strip
+
+      - name: Smoke
+        run: bun script/tsn-smoke.ts "$RUNNER_TEMP/opencode-tsn"
