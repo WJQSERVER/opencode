@@ -50,8 +50,11 @@ jobs:
           gcc --version | head -1
 
       - name: Check (informational)
-        # Reports the checker's diagnostics without stopping the experiment there; the build
-        # below runs with type checking off so compiler errors surface on their own.
+        # Reports the checker's diagnostics without stopping the experiment there. Type checking
+        # is off so the compiler's own unsupported-construct codes (TSNxxxx) all surface at once;
+        # the build below then tries the first of them for real.
+        env:
+          TSN_NO_TYPECHECK: "1"
         run: |
           set +e
           tsn check packages/cli/src/index.ts --format json > "$RUNNER_TEMP/tsn-check.json"
