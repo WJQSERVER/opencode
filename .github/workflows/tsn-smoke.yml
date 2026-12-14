@@ -57,7 +57,7 @@ jobs:
           TSN_NO_TYPECHECK: "1"
         run: |
           set +e
-          tsn check packages/cli/src/index.ts --format json > "$RUNNER_TEMP/tsn-check.json"
+          tsn check script/tsn-smoke/server-entry.ts --format json > "$RUNNER_TEMP/tsn-check.json"
           echo "tsn check exit: $?"
           tail -c 8000 "$RUNNER_TEMP/tsn-check.json"
 
@@ -72,7 +72,7 @@ jobs:
       - name: Compile
         env:
           TSN_NO_TYPECHECK: "1"
-        run: tsn build packages/cli/src/index.ts -o "$RUNNER_TEMP/opencode-tsn" --release --strip
+        run: tsn build script/tsn-smoke/server-entry.ts -o "$RUNNER_TEMP/opencode-tsn" --release --strip
 
       - name: Smoke
         run: bun script/tsn-smoke.ts "$RUNNER_TEMP/opencode-tsn"

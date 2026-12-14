@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json.schemastore.org/tsconfig",
+  "extends": "../../packages/cli/tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "virtual:opencode-app-assets": ["./virtual-opencode-app-assets.ts"]
+    }
+  },
+  "include": ["./server-entry.ts", "./virtual-opencode-app-assets.ts"]
+}
